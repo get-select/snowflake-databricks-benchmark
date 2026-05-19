@@ -66,6 +66,38 @@ The `--warehouse-size` flag maps to Databricks-specific sizes:
 | `medium` | Small | Serverless, Small (default) |
 | `large` | Large | Serverless, Large |
 
+## Table Clustering (Required for Fair Comparison)
+
+The Snowflake side of this benchmark reads `SNOWFLAKE_SAMPLE_DATA.TPCH_SF1000`,
+which ships **pre-clustered** by Snowflake:
+
+| Table    | Snowflake cluster key |
+|----------|-----------------------|
+| LINEITEM | `l_shipdate`          |
+| ORDERS   | `o_orderdate`         |
+
+Automatic Clustering keeps that layout maintained for free. If the Databricks
+copy is left as plain Delta with no clustering, every read-side scenario
+(sequential, concurrent, DML) compares a clustered Snowflake table to an
+unclustered Databricks table — that measures storage layout, not query engines.
+
+After loading the TPC-H tables, run:
+
+```bash
+uv run databricks/apply_table_optimization.py
+```
+
+This applies `CLUSTER BY` to the six large tables (matching Snowflake's keys
+on LINEITEM and ORDERS, using join keys for the rest) and runs `OPTIMIZE` to
+physically reorganize the data. Then verify with:
+
+```bash
+uv run databricks/validate_tpch_data.py
+```
+
+The validator now reports each table's `clusteringColumns` and warns when a
+large table is unclustered.
+
 ## Configuration
 
 Set these environment variables in `.env`:

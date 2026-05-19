@@ -6,7 +6,15 @@ This script validates that TPC-H data has been correctly loaded into Databricks 
 1. Checking row counts match TPC-H SF1000 specification
 2. Verifying table schemas
 3. Running sample queries to ensure data quality
-4. Checking for clustering/partitioning (should be none for fair comparison)
+4. Checking that large tables have clustering applied
+
+Clustering note
+---------------
+The Snowflake side of this benchmark reads SNOWFLAKE_SAMPLE_DATA.TPCH_SF1000,
+which ships pre-clustered (LINEITEM on l_shipdate, ORDERS on o_orderdate) and
+is maintained by Snowflake's Automatic Clustering. To compare query engines
+rather than storage layouts, the Databricks copy must have equivalent
+clustering — see databricks/apply_table_optimization.py.
 """
 
 import sys
@@ -105,13 +113,32 @@ def validate_row_counts():
     return all_valid
 
 
+# Tables we expect to have clustering applied (large tables only).
+# nation/region are tiny (5/25 rows) so clustering is irrelevant.
+EXPECTED_CLUSTERED_TABLES = {
+    "lineitem",
+    "orders",
+    "partsupp",
+    "customer",
+    "part",
+    "supplier",
+}
+
+
 def validate_table_properties():
-    """Validate that tables have no clustering or partitioning."""
+    """Validate that large tables have clustering applied.
+
+    The Snowflake side of this benchmark reads pre-clustered sample data,
+    so the Databricks side must also be clustered for a fair engine
+    comparison. Run databricks/apply_table_optimization.py if any large
+    table is unclustered.
+    """
     logger.info("\n" + "=" * 70)
-    logger.info("VALIDATING TABLE PROPERTIES")
+    logger.info("VALIDATING TABLE CLUSTERING")
     logger.info("=" * 70)
     logger.info(
-        "Checking for clustering/partitioning (should have NONE for fair comparison)"
+        "Large tables should be clustered to mirror Snowflake's pre-clustered "
+        "TPCH_SF1000 sample data."
     )
 
     connection = get_databricks_connection()
@@ -122,30 +149,35 @@ def validate_table_properties():
 
         for table in EXPECTED_ROW_COUNTS.keys():
             try:
-                # Check table properties
                 cursor = connection.get_cursor()
                 cursor.execute(f"DESCRIBE DETAIL {table}")
-                details = cursor.fetchone()
+                columns = [c[0] for c in cursor.description]
+                row = cursor.fetchone()
+                details = dict(zip(columns, row)) if row else {}
 
-                # Check partitionColumns (should be empty array)
-                partition_cols = (
-                    details[5] if len(details) > 5 else "[]"
-                )  # Assuming column 5 is partitionColumns
+                fmt = details.get("format", "unknown")
+                partition_cols = details.get("partitionColumns") or []
+                cluster_cols = details.get("clusteringColumns") or []
 
                 logger.info(f"\n{table.upper()}:")
+                logger.info(f"  Format: {fmt}")
                 logger.info(
-                    f"  Format: {details[4] if len(details) > 4 else 'unknown'}"
-                )  # Assuming column 4 is format
-                logger.info(f"  Partition Columns: {partition_cols}")
+                    f"  Partition columns: {partition_cols if partition_cols else '(none)'}"
+                )
+                logger.info(
+                    f"  Cluster columns:   {cluster_cols if cluster_cols else '(none)'}"
+                )
 
-                # Warn if partitioned
-                if partition_cols and partition_cols != "[]":
-                    logger.warning(
-                        f"  ⚠ Table {table} has partitioning - this may affect fair comparison!"
-                    )
-                    all_valid = False
-                else:
-                    logger.info("  ✅ No partitioning (good for fair comparison)")
+                if table in EXPECTED_CLUSTERED_TABLES:
+                    if cluster_cols:
+                        logger.info("  ✅ Clustering present")
+                    else:
+                        logger.warning(
+                            f"  ⚠ Large table '{table}' has NO clustering. "
+                            "Run 'uv run databricks/apply_table_optimization.py' "
+                            "for an apples-to-apples comparison against Snowflake."
+                        )
+                        all_valid = False
 
             except Exception as e:
                 logger.error(f"  ❌ Error checking {table}: {e}")
@@ -248,7 +280,10 @@ def main():
             logger.warning("⚠ Some validations failed - review results above")
             logger.info("\nBefore running benchmarks:")
             logger.info("1. Fix any row count mismatches")
-            logger.info("2. Remove any clustering/partitioning if present")
+            logger.info(
+                "2. Apply clustering via 'uv run databricks/apply_table_optimization.py' "
+                "if any large table is unclustered"
+            )
             return 1
 
     except Exception as e:

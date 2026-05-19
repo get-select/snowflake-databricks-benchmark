@@ -65,6 +65,16 @@ def main():
             cursor.execute(sql_cmd)
             logger.info("✅ External table created")
 
+        # Apply clustering to mirror Snowflake's pre-clustered sample data.
+        # See databricks/apply_table_optimization.py for the full rationale
+        # and for the cluster keys on the other large tables.
+        logger.info("Applying CLUSTER BY (c_custkey) + OPTIMIZE...")
+        cursor.execute(
+            f"ALTER TABLE {CATALOG}.{SCHEMA}.customer CLUSTER BY (c_custkey)"
+        )
+        cursor.execute(f"OPTIMIZE {CATALOG}.{SCHEMA}.customer")
+        logger.info("✅ Clustering applied")
+
         # Verify
         logger.info("\nVerifying...")
         cursor.execute(f"SELECT COUNT(*) as cnt FROM {CATALOG}.{SCHEMA}.customer")
